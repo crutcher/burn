@@ -1298,3 +1298,116 @@ impl Conv2dTestCase {
             .assert_approx_eq::<FloatElem>(&weight_grad_actual.to_data(), tolerance);
     }
 }
+
+// BUG_REPRO (half_conv): conv2d's input gradient. Inputs are multiples of 2^-6 in [-1, 1], so
+// the f32 sum is exact: the right gradient is that sum rounded once to the float dtype.
+// Trivially exact for the f32 suite; it discriminates under `autodiff_f16`.
+fn assert_conv2d_input_gradient_rounds_once(
+    [batch, c_in, c_out, groups]: [usize; 4],
+    kernel: usize,
+    stride: usize,
+    side: usize,
+) {
+    let device = AutodiffDevice::new();
+    let mut state = 0x2545_f491_u32;
+    let mut values = |n: usize| -> alloc::vec::Vec<f32> {
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) % 129) as f32 / 64.0 - 1.0
+            })
+            .collect()
+    };
+    let c_in_g = c_in / groups;
+    let c_out_g = c_out / groups;
+    let out = (side - kernel) / stride + 1;
+    let x = values(batch * c_in * side * side);
+    let w = values(c_out * c_in_g * kernel * kernel);
+    let upstream = values(batch * c_out * out * out);
+
+    let mut expected = alloc::vec![0.0f64; batch * c_in * side * side];
+    for b in 0..batch {
+        for oc in 0..c_out {
+            let g = oc / c_out_g;
+            for oy in 0..out {
+                for ox in 0..out {
+                    let gv = upstream[((b * c_out + oc) * out + oy) * out + ox] as f64;
+                    for icg in 0..c_in_g {
+                        let ic = g * c_in_g + icg;
+                        for ky in 0..kernel {
+                            for kx in 0..kernel {
+                                let wv = w[((oc * c_in_g + icg) * kernel + ky) * kernel + kx];
+                                let (y, x) = (oy * stride + ky, ox * stride + kx);
+                                expected[((b * c_in + ic) * side + y) * side + x] += gv * wv as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let n = expected.len();
+    let expected: alloc::vec::Vec<f32> =
+        TensorData::new(expected.iter().map(|v| *v as f32).collect(), [n])
+            .convert::<FloatElem>()
+            .convert::<f32>()
+            .to_vec()
+            .unwrap();
+
+    let x = TestTensor::<4>::from_data(TensorData::new(x, [batch, c_in, side, side]), &device)
+        .require_grad();
+    let w =
+        TestTensor::<4>::from_data(TensorData::new(w, [c_out, c_in_g, kernel, kernel]), &device);
+    let upstream =
+        TestTensor::<4>::from_data(TensorData::new(upstream, [batch, c_out, out, out]), &device);
+    let output = conv2d(
+        x.clone(),
+        w,
+        None,
+        ConvOptions::new([stride; 2], [0; 2], [1; 2], groups),
+    );
+    // d(sum(output * upstream)) / d(output) is `upstream`, exactly.
+    let grads = (output * upstream).sum().backward();
+    let got: alloc::vec::Vec<f32> = x
+        .grad(&grads)
+        .unwrap()
+        .into_data()
+        .convert::<f32>()
+        .to_vec()
+        .unwrap();
+
+    let off: alloc::vec::Vec<_> = got
+        .iter()
+        .zip(&expected)
+        .enumerate()
+        .filter(|(_, (g, e))| g != e)
+        .collect();
+    assert!(
+        off.is_empty(),
+        "{} of {} input-gradient values differ from the exact sum rounded once; first: {:?}",
+        off.len(),
+        n,
+        off.iter().take(4).collect::<alloc::vec::Vec<_>>()
+    );
+}
+
+#[test]
+fn test_conv2d_input_gradient_dense_rounds_once() {
+    assert_conv2d_input_gradient_rounds_once([2, 8, 16, 1], 3, 1, 8);
+}
+
+#[test]
+fn test_conv2d_input_gradient_stride_2_rounds_once() {
+    assert_conv2d_input_gradient_rounds_once([2, 8, 16, 1], 3, 2, 9);
+}
+
+#[test]
+fn test_conv2d_input_gradient_depthwise_rounds_once() {
+    assert_conv2d_input_gradient_rounds_once([2, 8, 8, 8], 3, 1, 8);
+}
+
+#[test]
+fn test_conv2d_input_gradient_long_reduction_rounds_once() {
+    // A centre pixel sums 512 output channels * 9 taps = 4608 products.
+    assert_conv2d_input_gradient_rounds_once([1, 8, 512, 1], 3, 1, 6);
+}

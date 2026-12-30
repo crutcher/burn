@@ -369,6 +369,66 @@ fn test_memory_keys_map_indices_contiguous_except() {
     assert_eq!(keys, ["fc.0", "fc.1", "flows.0", "flows.2", "flows.4"]);
 }
 
+// BUG_REPRO (contiguous_keep_remap): the keep pattern is matched after key remapping.
+#[cfg(feature = "std")]
+#[test]
+#[ignore = "BUG_REPRO: the keep pattern is matched against the remapped name, not the file's"]
+fn test_memory_keys_map_indices_contiguous_except_names_the_files_list() {
+    // The pattern names the file's list; renaming that list must not un-keep it.
+    let mut load_store = SafetensorsStore::from_bytes(Some(gappy_bytes()))
+        .with_key_remapping(r"^flows\.", "blocks.")
+        .map_indices_contiguous(true)
+        .map_indices_contiguous_except(r"^flows$");
+
+    let keys = load_store.keys().unwrap();
+    assert_eq!(keys, ["blocks.0", "blocks.2", "blocks.4", "fc.0", "fc.1"]);
+}
+
+// BUG_REPRO (contiguous_gap): renumbering closes the gap of a missing entry.
+#[cfg(feature = "std")]
+#[test]
+#[ignore = "BUG_REPRO: contiguous mapping renumbers against the file, not the module"]
+fn test_memory_map_indices_contiguous_keeps_a_missing_entry_missing() {
+    use crate::ModuleSnapshot;
+
+    #[derive(Module, Debug)]
+    struct Stack {
+        layers: Vec<Option<Param<Tensor<1>>>>,
+    }
+
+    let device: Device = Default::default();
+    let param = |v: f32| Some(Param::from_data([v], &device));
+
+    // The file holds layers.{0,1,3}; the module has four entries.
+    let mut save_store = SafetensorsStore::from_bytes(None);
+    Stack {
+        layers: vec![param(1.0), param(2.0), None, param(4.0)],
+    }
+    .save_into(&mut save_store)
+    .unwrap();
+    let bytes = save_store.get_bytes().unwrap();
+
+    let mut module = Stack {
+        layers: (0..4).map(|_| param(0.0)).collect(),
+    };
+    let mut load_store = SafetensorsStore::from_bytes(Some(bytes))
+        .map_indices_contiguous(true)
+        .allow_partial(true);
+    let result = module.load_from(&mut load_store).unwrap();
+
+    let loaded: Vec<f32> = module
+        .layers
+        .iter()
+        .map(|p| p.as_ref().unwrap().val().into_scalar())
+        .collect();
+    assert_eq!(loaded, [1.0, 2.0, 0.0, 4.0]);
+    assert!(
+        result.missing.iter().any(|(path, _)| path == "layers.2"),
+        "{:?}",
+        result.missing
+    );
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn test_memory_builder_after_read_rebuilds_cache() {

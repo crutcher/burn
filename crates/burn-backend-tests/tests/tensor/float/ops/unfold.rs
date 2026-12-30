@@ -78,3 +78,21 @@ fn test_unfold_unaligned_rows() {
 
     actual.into_data().assert_eq(&expected, false);
 }
+
+// BUG_REPRO (unfold): packed rows, a vector width of 4 (`size` and `step` both 4) and a tail of
+// 2; `test_unfold_unaligned_rows` creates its input at rank 2, which CUDA pitches.
+#[test]
+fn test_unfold_packed_unaligned_rows_wide_vector() {
+    let device = Default::default();
+    let input = TestTensorInt::<1>::arange(0..20, &device)
+        .float()
+        .reshape([2, 10]);
+
+    let actual = input.unfold::<3, _>(1, 4, 4);
+    let expected = TensorData::from([
+        [[0., 1., 2., 3.], [4., 5., 6., 7.]],
+        [[10., 11., 12., 13.], [14., 15., 16., 17.]],
+    ]);
+
+    actual.into_data().assert_eq(&expected, false);
+}

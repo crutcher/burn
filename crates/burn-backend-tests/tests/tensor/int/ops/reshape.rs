@@ -174,3 +174,15 @@ fn should_support_reshape_int() {
 
     output.into_data().assert_eq(&expected, false);
 }
+
+// BUG_REPRO (empty_reshape): a `[0]` tensor gains a unit axis, as PyTorch's `reshape(1, 0)`
+// and `unsqueeze(0)` do. Each panicked in burn 0.22.
+#[test]
+fn should_add_unit_axis_to_empty_tensor() {
+    let device = Default::default();
+    let empty = || TestTensorInt::<1>::arange(0..0, &device);
+
+    assert_eq!(empty().reshape([1, 0]).dims(), [1, 0]);
+    assert_eq!(empty().unsqueeze::<2>().dims(), [1, 0]);
+    assert_eq!(empty().unsqueeze_dims::<2>(&[0]).dims(), [1, 0]);
+}

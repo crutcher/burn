@@ -1,5 +1,7 @@
 use super::*;
+use alloc::{vec, vec::Vec};
 use burn_tensor::Shape;
+use burn_tensor::TensorData;
 use burn_tensor::Tolerance;
 use burn_tensor::module::conv_transpose2d;
 use burn_tensor::ops::ConvTransposeOptions;
@@ -358,4 +360,105 @@ impl ConvTranspose2dTestCase {
         y.into_data()
             .assert_approx_eq::<FloatElem>(&output.into_data(), Tolerance::rel_abs(1e-1, 0.01));
     }
+}
+
+// BUG_REPRO (half_conv): the transposed convolution, which also serves conv2d's input gradient.
+// Inputs are multiples of 2^-6 in [-1, 1], so the f32 sum is exact: the right output is that
+// sum rounded once to the float dtype. Trivially exact for the f32 suite; it discriminates
+// under `tensor_f16`.
+fn assert_conv_transpose2d_rounds_once(
+    [batch, c_in, c_out, groups]: [usize; 4],
+    kernel: usize,
+    stride: usize,
+    side: usize,
+) {
+    let device = Default::default();
+    let mut state = 0x2545_f491_u32;
+    let mut values = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) % 129) as f32 / 64.0 - 1.0
+            })
+            .collect()
+    };
+    let c_in_g = c_in / groups;
+    let c_out_g = c_out / groups;
+    let x = values(batch * c_in * side * side);
+    let w = values(c_in * c_out_g * kernel * kernel);
+    let out = (side - 1) * stride + kernel;
+
+    let mut expected = vec![0.0f64; batch * c_out * out * out];
+    for b in 0..batch {
+        for ic in 0..c_in {
+            let g = ic / c_in_g;
+            for ocg in 0..c_out_g {
+                let oc = g * c_out_g + ocg;
+                for iy in 0..side {
+                    for ix in 0..side {
+                        let xv = x[((b * c_in + ic) * side + iy) * side + ix] as f64;
+                        for ky in 0..kernel {
+                            for kx in 0..kernel {
+                                let wv = w[((ic * c_out_g + ocg) * kernel + ky) * kernel + kx];
+                                let (oy, ox) = (iy * stride + ky, ix * stride + kx);
+                                expected[((b * c_out + oc) * out + oy) * out + ox] +=
+                                    xv * wv as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let n = expected.len();
+    let expected: Vec<f32> = TensorData::new(expected.iter().map(|v| *v as f32).collect(), [n])
+        .convert::<FloatElem>()
+        .convert::<f32>()
+        .to_vec()
+        .unwrap();
+
+    let x = TestTensor::<4>::from_data(TensorData::new(x, [batch, c_in, side, side]), &device);
+    let w =
+        TestTensor::<4>::from_data(TensorData::new(w, [c_in, c_out_g, kernel, kernel]), &device);
+    let options = ConvTransposeOptions::new([stride; 2], [0; 2], [0; 2], [1; 2], groups);
+    let got: Vec<f32> = conv_transpose2d(x, w, None, options)
+        .into_data()
+        .convert::<f32>()
+        .to_vec()
+        .unwrap();
+
+    let off: Vec<_> = got
+        .iter()
+        .zip(&expected)
+        .enumerate()
+        .filter(|(_, (g, e))| g != e)
+        .collect();
+    assert!(
+        off.is_empty(),
+        "{} of {} outputs differ from the exact sum rounded once; first: {:?}",
+        off.len(),
+        n,
+        off.iter().take(4).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn test_conv_transpose2d_dense_rounds_once() {
+    assert_conv_transpose2d_rounds_once([2, 8, 8, 1], 3, 1, 6);
+}
+
+#[test]
+fn test_conv_transpose2d_stride_2_rounds_once() {
+    assert_conv_transpose2d_rounds_once([2, 8, 8, 1], 3, 2, 4);
+}
+
+#[test]
+fn test_conv_transpose2d_depthwise_rounds_once() {
+    assert_conv_transpose2d_rounds_once([2, 8, 8, 8], 3, 1, 6);
+}
+
+#[test]
+fn test_conv_transpose2d_long_reduction_rounds_once() {
+    // The centre output sums 512 channels * 9 taps = 4608 products.
+    assert_conv_transpose2d_rounds_once([1, 512, 8, 1], 3, 1, 3);
 }

@@ -946,3 +946,99 @@ fn test_conv2d_binary_broadcasted() {
         Tolerance::default().set_half_precision_absolute(1e-3),
     );
 }
+
+// BUG_REPRO (half_conv): burn#6584, tracel-ai/cubek#1252. A convolution in a half float dtype
+// should sum in f32 and round once, as PyTorch, cuDNN and burn's own half matmul do.
+//
+// The inputs are multiples of 2^-6 in [-1, 1], so every product and partial sum is exact in
+// f32: the right output is the exact sum, rounded once to the float dtype. Trivially exact for
+// the f32 suite; it discriminates under `tensor_f16`.
+fn assert_conv2d_rounds_once([batch, c_in, c_out, groups]: [usize; 4], kernel: usize, side: usize) {
+    let device = Default::default();
+    let mut state = 0x2545_f491_u32;
+    let mut values = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) % 129) as f32 / 64.0 - 1.0
+            })
+            .collect()
+    };
+    let c_in_g = c_in / groups;
+    let c_out_g = c_out / groups;
+    let x = values(batch * c_in * side * side);
+    let w = values(c_out * c_in_g * kernel * kernel);
+    let out = side - kernel + 1;
+
+    let mut expected = Vec::with_capacity(batch * c_out * out * out);
+    for b in 0..batch {
+        for oc in 0..c_out {
+            let g = oc / c_out_g;
+            for oy in 0..out {
+                for ox in 0..out {
+                    let mut sum = 0.0f64;
+                    for icg in 0..c_in_g {
+                        let ic = g * c_in_g + icg;
+                        for ky in 0..kernel {
+                            for kx in 0..kernel {
+                                let xi = ((b * c_in + ic) * side + oy + ky) * side + ox + kx;
+                                let wi = ((oc * c_in_g + icg) * kernel + ky) * kernel + kx;
+                                sum += x[xi] as f64 * w[wi] as f64;
+                            }
+                        }
+                    }
+                    expected.push(sum as f32);
+                }
+            }
+        }
+    }
+    let expected: Vec<f32> = TensorData::new(expected, [batch * c_out * out * out])
+        .convert::<FloatElem>()
+        .convert::<f32>()
+        .to_vec()
+        .unwrap();
+
+    let x = TestTensor::<4>::from_data(TensorData::new(x, [batch, c_in, side, side]), &device);
+    let w =
+        TestTensor::<4>::from_data(TensorData::new(w, [c_out, c_in_g, kernel, kernel]), &device);
+    let got: Vec<f32> = conv2d(x, w, None, ConvOptions::new([1, 1], [0, 0], [1, 1], groups))
+        .into_data()
+        .convert::<f32>()
+        .to_vec()
+        .unwrap();
+
+    let off: Vec<_> = got
+        .iter()
+        .zip(&expected)
+        .enumerate()
+        .filter(|(_, (g, e))| g != e)
+        .collect();
+    assert!(
+        off.is_empty(),
+        "{} of {} outputs differ from the exact sum rounded once; first: {:?}",
+        off.len(),
+        expected.len(),
+        off.iter().take(4).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn test_conv2d_dense_rounds_once() {
+    assert_conv2d_rounds_once([2, 8, 16, 1], 3, 8);
+}
+
+#[test]
+fn test_conv2d_depthwise_rounds_once() {
+    assert_conv2d_rounds_once([2, 8, 8, 8], 3, 8);
+}
+
+#[test]
+fn test_conv2d_depthwise_multiplier_rounds_once() {
+    assert_conv2d_rounds_once([2, 8, 16, 8], 3, 8);
+}
+
+#[test]
+fn test_conv2d_long_reduction_rounds_once() {
+    // A reduction of 512 * 3 * 3 = 4608.
+    assert_conv2d_rounds_once([1, 512, 8, 1], 3, 4);
+}
