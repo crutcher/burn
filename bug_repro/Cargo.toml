@@ -1,0 +1,22 @@
+[package]
+name = "burn-bug-repro"
+description = "Scratch port of bunsen's burn_bug_repro, run against this checkout. Not for submission."
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+default = []
+# Select ONE accelerator per run; `flex` is always the reference CPU device.
+cpu = ["burn/cpu"]
+cuda = ["burn/cuda"]
+wgpu = ["burn/wgpu"]
+vulkan = ["burn/vulkan"]
+fusion = ["burn/fusion"]
+autotune = ["burn/autotune"]
+
+[dependencies]
+burn = { path = "../crates/burn", default-features = false, features = ["std", "flex", "store", "safetensors", "autodiff"] }
+burn-backend = { path = "../crates/burn-backend", default-features = false, features = ["std"] }
+burn-dispatch = { path = "../crates/burn-dispatch", default-features = false, features = ["std"] }

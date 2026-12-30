@@ -8,6 +8,8 @@ members = [
     "crates/burn-store/safetensors-tests",
     "examples/*",
     "xtask",
+    "bug_repro",
+    "bug_repro/exit_race",
 ]
 
 exclude = [

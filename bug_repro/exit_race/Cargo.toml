@@ -1,0 +1,16 @@
+[package]
+name = "burn-exit-race-repro"
+description = "Reproduction: exiting with work queued on a burn wgpu device segfaults in NVIDIA's Vulkan driver."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+default = []
+vulkan = ["burn/vulkan"]
+wgpu = ["burn/wgpu"]
+cuda = ["burn/cuda"]
+
+[dependencies]
+burn = { path = "../../crates/burn", default-features = false, features = ["std", "flex"] }
+

@@ -1014,6 +1014,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "burn-bug-repro"
+version = "0.23.0-pre.3"
+dependencies = [
+ "burn",
+ "burn-backend",
+ "burn-dispatch",
+]
+
+[[package]]
 name = "burn-capture"
 version = "0.23.0-pre.4"
 dependencies = [
@@ -1210,6 +1219,13 @@ dependencies = [
 [[package]]
 name = "burn-einsum"
 version = "0.23.0-pre.4"
+
+[[package]]
+name = "burn-exit-race-repro"
+version = "0.23.0-pre.3"
+dependencies = [
+ "burn",
+]
 
 [[package]]
 name = "burn-flex"
