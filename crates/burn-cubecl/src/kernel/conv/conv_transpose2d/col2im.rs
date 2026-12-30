@@ -313,3 +313,7 @@ fn col2im_kernel<E: Numeric, A: Numeric>(
         ComptimeOption::None => image.write(ABSOLUTE_POS, E::cast_from(val)),
     }
 }
+
+#[cfg(all(test, any(feature = "wgpu", feature = "cpu", feature = "cuda")))]
+#[path = "col2im_split_tests.rs"]
+mod split_tests;
